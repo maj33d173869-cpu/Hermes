@@ -284,7 +284,7 @@ class ContextCompressor:
 
         return "\n\n".join(parts)
 
-    def _generate_summary(self, turns_to_summarize: List[Dict[str, Any]]) -> Optional[str]:
+    def _generate_summary(self, turns_to_summarize: List[Dict[str, Any]], memory_context: str = "") -> Optional[str]:
         """Generate a structured summary of conversation turns.
 
         Uses a structured template (Goal, Progress, Decisions, Files, Next Steps)
@@ -305,6 +305,14 @@ class ContextCompressor:
 
         summary_budget = self._compute_summary_budget(turns_to_summarize)
         content_to_summarize = self._serialize_for_summary(turns_to_summarize)
+
+        # Build optional memory provider section for the summarization prompt
+        _memory_section = ""
+        if memory_context and memory_context.strip():
+            _memory_section = (
+                "\n\nMEMORY PROVIDER INSIGHTS (preserve these in the summary):\n"
+                + memory_context.strip()
+            )
 
         if self._previous_summary:
             # Iterative update: preserve existing info, add new progress
@@ -348,6 +356,7 @@ Update the summary using this exact structure. PRESERVE all existing information
 [Which tools were used, how they were used effectively, and any tool-specific discoveries. Accumulate across compactions.]
 
 Target ~{summary_budget} tokens. Be specific — include file paths, command outputs, error messages, and concrete values rather than vague descriptions.
+{_memory_section}
 
 Write only the summary body. Do not include any preamble or prefix."""
         else:
@@ -356,6 +365,7 @@ Write only the summary body. Do not include any preamble or prefix."""
 
 TURNS TO SUMMARIZE:
 {content_to_summarize}
+{_memory_section}
 
 Use this exact structure:
 
@@ -609,7 +619,7 @@ Write only the summary body. Do not include any preamble or prefix."""
     # Main compression entry point
     # ------------------------------------------------------------------
 
-    def compress(self, messages: List[Dict[str, Any]], current_tokens: int = None) -> List[Dict[str, Any]]:
+    def compress(self, messages: List[Dict[str, Any]], current_tokens: int = None, memory_context: str = "") -> List[Dict[str, Any]]:
         """Compress conversation messages by summarizing middle turns.
 
         Algorithm:
@@ -618,6 +628,10 @@ Write only the summary body. Do not include any preamble or prefix."""
           3. Find tail boundary by token budget (~20K tokens of recent context)
           4. Summarize middle turns with structured LLM prompt
           5. On re-compression, iteratively update the previous summary
+
+        Args:
+            memory_context: Optional text from memory providers to include in
+                the summarization prompt so provider insights are preserved.
 
         After compression, orphaned tool_call / tool_result pairs are cleaned
         up so the API never receives mismatched IDs.
@@ -678,7 +692,7 @@ Write only the summary body. Do not include any preamble or prefix."""
             )
 
         # Phase 3: Generate structured summary
-        summary = self._generate_summary(turns_to_summarize)
+        summary = self._generate_summary(turns_to_summarize, memory_context=memory_context)
 
         # Phase 4: Assemble compressed message list
         compressed = []
