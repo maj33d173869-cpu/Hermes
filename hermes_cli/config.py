@@ -614,6 +614,12 @@ DEFAULT_CONFIG = {
         "backup_count": 3,     # Number of rotated backup files to keep
     },
 
+    # AgentMail — agent email inbox provisioned during setup
+    "agentmail": {
+        "inbox_id": None,
+        "email": None,
+    },
+
     # Config schema version - bump this when adding new required fields
     "_config_version": 14,
 }
@@ -1019,6 +1025,15 @@ OPTIONAL_ENV_VARS = {
     "HONCHO_BASE_URL": {
         "description": "Base URL for self-hosted Honcho instances (no API key needed)",
         "prompt": "Honcho base URL (e.g. http://localhost:8000)",
+        "category": "tool",
+    },
+
+    # ── AgentMail ──
+    "AGENTMAIL_API_KEY": {
+        "description": "AgentMail inbox API for AI agents",
+        "prompt": "AgentMail API Key",
+        "url": "https://agentmail.to",
+        "password": True,
         "category": "tool",
     },
 
