@@ -417,20 +417,76 @@ def _load_gateway_config() -> dict:
     return {}
 
 
-def _resolve_gateway_model(config: dict | None = None) -> str:
+def _resolve_gateway_model(config: dict | None = None, platform: str | None = None) -> str:
     """Read model from config.yaml — single source of truth.
 
     Without this, temporary AIAgent instances (memory flush, /compress) fall
     back to the hardcoded default which fails when the active provider is
     openai-codex.
+
+    When *platform* is provided, checks ``model.platforms.{platform}`` first,
+    falling back to the default model. This allows per-platform model overrides
+    (e.g. a cheaper model for Hub conversations).
     """
     cfg = config if config is not None else _load_gateway_config()
     model_cfg = cfg.get("model", {})
     if isinstance(model_cfg, str):
         return model_cfg
     elif isinstance(model_cfg, dict):
+        # Per-platform override (string shorthand or dict with model key)
+        if platform:
+            platforms = model_cfg.get("platforms")
+            if isinstance(platforms, dict):
+                override = platforms.get(platform)
+                if isinstance(override, str) and override:
+                    return override
+                if isinstance(override, dict) and override.get("model"):
+                    return override["model"]
         return model_cfg.get("default") or model_cfg.get("model") or ""
     return ""
+
+
+def _resolve_platform_provider_overrides(
+    config: dict | None = None,
+    platform: str | None = None,
+) -> dict | None:
+    """Return per-platform provider overrides (base_url, api_key) if configured.
+
+    Supports two config forms::
+
+        # String shorthand — model name only, same provider
+        model:
+          platforms:
+            hub: slate-2
+
+        # Dict — full provider override
+        model:
+          platforms:
+            hub:
+              model: slate-2
+              base_url: "https://other-endpoint/v1"
+              api_key: "sk-..."
+
+    Returns a dict with keys to merge into runtime_kwargs, or None.
+    """
+    if not platform:
+        return None
+    cfg = config if config is not None else _load_gateway_config()
+    model_cfg = cfg.get("model", {})
+    if not isinstance(model_cfg, dict):
+        return None
+    platforms = model_cfg.get("platforms")
+    if not isinstance(platforms, dict):
+        return None
+    override = platforms.get(platform)
+    if not isinstance(override, dict):
+        return None
+    result = {}
+    if override.get("base_url"):
+        result["base_url"] = override["base_url"]
+    if override.get("api_key"):
+        result["api_key"] = override["api_key"]
+    return result or None
 
 
 def _resolve_hermes_bin() -> Optional[list[str]]:
@@ -4636,11 +4692,16 @@ class GatewayRunner:
                 return
 
             user_config = _load_gateway_config()
-            model = _resolve_gateway_model(user_config)
             platform_key = _platform_config_key(source.platform)
+            model = _resolve_gateway_model(user_config, platform=platform_key)
 
             from hermes_cli.tools_config import _get_platform_tools
             enabled_toolsets = sorted(_get_platform_tools(user_config, platform_key))
+
+            # Apply per-platform provider overrides (base_url, api_key)
+            _platform_overrides = _resolve_platform_provider_overrides(user_config, platform=platform_key)
+            if _platform_overrides:
+                runtime_kwargs = {**runtime_kwargs, **_platform_overrides}
 
             pr = self._provider_routing
             max_iterations = int(os.getenv("HERMES_MAX_ITERATIONS", "90"))
@@ -4806,8 +4867,12 @@ class GatewayRunner:
                 return
 
             user_config = _load_gateway_config()
-            model = _resolve_gateway_model(user_config)
             platform_key = _platform_config_key(source.platform)
+            model = _resolve_gateway_model(user_config, platform=platform_key)
+            # Apply per-platform provider overrides (base_url, api_key)
+            _platform_overrides = _resolve_platform_provider_overrides(user_config, platform=platform_key)
+            if _platform_overrides:
+                runtime_kwargs = {**runtime_kwargs, **_platform_overrides}
             reasoning_config = self._load_reasoning_config()
             self._service_tier = self._load_service_tier()
             turn_route = self._resolve_turn_agent_config(question, model, runtime_kwargs)
@@ -6861,7 +6926,7 @@ class GatewayRunner:
             except Exception:
                 pass
 
-            model = _resolve_gateway_model(user_config)
+            model = _resolve_gateway_model(user_config, platform=platform_key)
 
             try:
                 runtime_kwargs = _resolve_runtime_agent_kwargs()
@@ -6872,6 +6937,11 @@ class GatewayRunner:
                     "api_calls": 0,
                     "tools": [],
                 }
+
+            # Apply per-platform provider overrides (base_url, api_key)
+            _platform_overrides = _resolve_platform_provider_overrides(user_config, platform=platform_key)
+            if _platform_overrides:
+                runtime_kwargs = {**runtime_kwargs, **_platform_overrides}
 
             # /model overrides take precedence over config.yaml defaults.
             model, runtime_kwargs = self._apply_session_model_override(
