@@ -440,12 +440,7 @@ def switch_model(
     # PATH A: Explicit --provider given
     # =================================================================
     if explicit_provider:
-        # Resolve the provider
-        pdef = resolve_provider_full(
-            explicit_provider,
-            user_providers,
-            custom_providers,
-        )
+        pdef = resolve_provider_full(explicit_provider, user_providers, custom_providers)
         if pdef is None:
             _switch_err = (
                 f"Unknown provider '{explicit_provider}'. "
@@ -792,6 +787,11 @@ def list_authenticated_providers(
         # Use curated list, falling back to models.dev if no curated list
         model_ids = curated.get(hermes_id, [])
         total = len(model_ids)
+        # Skip providers with no curated LLM models (e.g. Groq has GROQ_API_KEY
+        # set for STT but no curated LLM list — don't clutter the picker with
+        # "0 models" entries users can't click).
+        if total == 0:
+            continue
         top = model_ids[:max_models]
 
         slug = hermes_id
@@ -852,7 +852,7 @@ def list_authenticated_providers(
         })
         seen_slugs.add(pid)
 
-    # --- 3. User-defined endpoints from config ---
+    # --- 3. User-defined endpoints from config (providers: dict schema) ---
     if user_providers and isinstance(user_providers, dict):
         for ep_name, ep_cfg in user_providers.items():
             if not isinstance(ep_cfg, dict):
@@ -878,40 +878,50 @@ def list_authenticated_providers(
                 "api_url": api_url,
             })
 
-    # --- 4. Saved custom providers from config ---
+    # --- 4. Custom providers from config (custom_providers: list schema) ---
+    # Collapse all custom_providers entries into a single "custom" provider
+    # --- 4. Custom providers from config (custom_providers: list schema) ---
+    # Each entry represents one model under a named provider.
+    # Entries sharing the same name are grouped into a single provider row
+    # so that e.g. four Ollama Cloud models appear as one picker entry.
+    # Entries with distinct names produce separate rows (e.g. Moonshot vs Ollama).
     if custom_providers and isinstance(custom_providers, list):
+        from hermes_cli.providers import custom_provider_slug
+        from collections import OrderedDict
+        groups: OrderedDict = OrderedDict()
         for entry in custom_providers:
             if not isinstance(entry, dict):
                 continue
-
-            display_name = (entry.get("name") or "").strip()
+            name = (entry.get("name") or "").strip()
+            model = (entry.get("model") or "").strip()
             api_url = (
                 entry.get("base_url", "")
                 or entry.get("url", "")
                 or entry.get("api", "")
                 or ""
             ).strip()
-            if not display_name or not api_url:
+            if not name or not api_url:
                 continue
+            slug = custom_provider_slug(name)
+            if slug not in groups:
+                groups[slug] = {"name": name, "models": [], "api_url": api_url}
+            if model and model not in groups[slug]["models"]:
+                groups[slug]["models"].append(model)
 
-            slug = custom_provider_slug(display_name)
+        for slug, grp in groups.items():
             if slug in seen_slugs:
                 continue
-
-            models_list = []
-            default_model = (entry.get("model") or "").strip()
-            if default_model:
-                models_list.append(default_model)
-
+            if not grp["models"]:
+                continue
             results.append({
                 "slug": slug,
-                "name": display_name,
+                "name": grp["name"],
                 "is_current": slug == current_provider,
                 "is_user_defined": True,
-                "models": models_list,
-                "total_models": len(models_list),
+                "models": grp["models"],
+                "total_models": len(grp["models"]),
                 "source": "user-config",
-                "api_url": api_url,
+                "api_url": grp["api_url"],
             })
             seen_slugs.add(slug)
 
