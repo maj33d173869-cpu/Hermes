@@ -29,6 +29,7 @@ from hermes_cli.profiles import (
     export_profile,
     import_profile,
     generate_bash_completion,
+    generate_fish_completion,
     generate_zsh_completion,
     _get_profiles_root,
     _get_default_hermes_home,
@@ -672,7 +673,7 @@ class TestProfileIsolation:
 # ===================================================================
 
 class TestCompletion:
-    """Tests for bash/zsh completion generators."""
+    """Tests for bash/zsh/fish completion generators."""
 
     def test_bash_completion_contains_complete(self):
         script = generate_bash_completion()
@@ -684,9 +685,37 @@ class TestCompletion:
         assert len(script) > 0
         assert "compdef" in script
 
+    def test_fish_completion_contains_complete(self):
+        script = generate_fish_completion()
+        assert len(script) > 0
+        assert "complete -c hermes" in script
+
+    def test_fish_completion_supports_custom_command_name(self):
+        script = generate_fish_completion("germes")
+        assert "# fish completions for germes" in script
+        assert "~/.config/fish/completions/germes.fish" in script
+        assert "complete -c germes" in script
+
     def test_bash_completion_has_hermes_profiles_function(self):
         script = generate_bash_completion()
         assert "_hermes_profiles" in script
+
+    def test_fish_completion_has_profile_helper(self):
+        script = generate_fish_completion()
+        assert "function __fish_hermes_profiles" in script
+        assert '-s p -l profile -xa "(__fish_hermes_profiles)"' in script
+
+    def test_fish_completion_includes_completion_shell_choices(self):
+        script = generate_fish_completion()
+        assert 'completion' in script
+        assert '-xa "bash zsh fish"' in script
+
+    def test_fish_completion_includes_nested_subcommand_aliases(self):
+        script = generate_fish_completion()
+        assert "-a subscribe" in script
+        assert "-a add" in script
+        assert "-a remove" in script
+        assert "-a rm" in script
 
     def test_zsh_completion_has_hermes_function(self):
         script = generate_zsh_completion()

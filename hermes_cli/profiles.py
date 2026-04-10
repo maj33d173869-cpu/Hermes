@@ -19,6 +19,7 @@ Usage::
     hermes profile delete coder          # remove profile + alias + service
 """
 
+import argparse
 import json
 import os
 import re
@@ -26,6 +27,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import List, Optional
@@ -1060,6 +1062,211 @@ _hermes() {
 
 _hermes "$@"
 '''
+
+
+def _fish_escape(text: str) -> str:
+    """Escape a string for inclusion in a double-quoted fish string."""
+    return (
+        str(text)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("\n", " ")
+    )
+
+
+def _fish_desc(text: str | None) -> str:
+    text = (text or "").strip()
+    return _fish_escape(text) if text else ""
+
+
+def _iter_subparser_actions(parser: argparse.ArgumentParser):
+    for action in getattr(parser, "_actions", []):
+        if isinstance(action, argparse._SubParsersAction):
+            yield action
+
+
+def _parser_child_groups(parser: argparse.ArgumentParser) -> list[dict[str, object]]:
+    groups: list[dict[str, object]] = []
+    for action in _iter_subparser_actions(parser):
+        names_by_parser: dict[int, list[str]] = defaultdict(list)
+        parser_by_id: dict[int, argparse.ArgumentParser] = {}
+        for name, child in action.choices.items():
+            key = id(child)
+            names_by_parser[key].append(name)
+            parser_by_id[key] = child
+
+        help_by_name = {
+            getattr(choice, "dest", ""): getattr(choice, "help", "")
+            for choice in getattr(action, "_choices_actions", [])
+        }
+
+        for key, names in names_by_parser.items():
+            child = parser_by_id[key]
+            canonical = names[0]
+            desc = help_by_name.get(canonical) or getattr(child, "description", "") or getattr(child, "help", "") or ""
+            groups.append({"names": names, "parser": child, "help": desc})
+    return groups
+
+
+def _flatten_name_groups(name_groups: list[list[str]]) -> list[str]:
+    result: list[str] = []
+    for group in name_groups:
+        for name in group:
+            if name not in result:
+                result.append(name)
+    return result
+
+
+def _fish_scope_condition(path_groups: list[list[str]], child_groups: list[list[str]] | None = None) -> str:
+    if not path_groups:
+        return "__fish_use_subcommand"
+
+    parts = [f"__fish_seen_subcommand_from {' '.join(group)}" for group in path_groups]
+    if child_groups:
+        sibling_names = _flatten_name_groups(child_groups)
+        if sibling_names:
+            parts.append(f"not __fish_seen_subcommand_from {' '.join(sibling_names)}")
+    return "; and ".join(parts)
+
+
+def _action_takes_value(action: argparse.Action) -> bool:
+    if isinstance(action, argparse.BooleanOptionalAction):
+        return False
+    if getattr(action, "nargs", None) == 0:
+        return False
+    return not isinstance(action, (argparse._StoreTrueAction, argparse._StoreFalseAction))
+
+
+def _looks_like_profile_argument(action: argparse.Action) -> bool:
+    blob = " ".join(
+        part for part in [getattr(action, "dest", ""), getattr(action, "metavar", "") or "", getattr(action, "help", "") or ""] if part
+    ).lower()
+    return any(token in blob for token in ("profile", "clone-from", "old_name"))
+
+
+def _classify_action_value(action: argparse.Action) -> str:
+    if getattr(action, "choices", None):
+        return "choices"
+    if _looks_like_profile_argument(action):
+        return "profiles"
+
+    blob = " ".join(
+        part for part in [getattr(action, "dest", ""), getattr(action, "metavar", "") or "", getattr(action, "help", "") or ""] if part
+    ).lower()
+
+    if any(token in blob for token in ("directory", "dir", "folder")):
+        return "directory"
+    if any(token in blob for token in ("path", "file", "archive", "pem", "jsonl", "json file", "config file", "env file")):
+        return "file"
+    return "value"
+
+
+def _format_option_completion(command: str, condition: str, action: argparse.Action, option: str) -> str:
+    parts = [f"complete -c {command}", f"-n '{condition}'"]
+    if option.startswith("--"):
+        parts.append(f"-l {option[2:]}")
+    elif option.startswith("-"):
+        parts.append(f"-s {option[1:]}")
+
+    desc = _fish_desc(getattr(action, "help", ""))
+    if desc:
+        parts.append(f'-d "{desc}"')
+
+    if _action_takes_value(action):
+        value_kind = _classify_action_value(action)
+        if value_kind == "choices":
+            choices = " ".join(_fish_escape(str(choice)) for choice in action.choices)
+            parts.append(f'-xa "{choices}"')
+        elif value_kind == "profiles":
+            parts.append('-xa "(__fish_hermes_profiles)"')
+        elif value_kind == "directory":
+            parts.append('-xa "(__fish_complete_directories)"')
+        elif value_kind == "file":
+            parts.append("-rF")
+        else:
+            parts.append("-r")
+
+    return " ".join(parts)
+
+
+def _format_positional_completion(command: str, condition: str, action: argparse.Action) -> str | None:
+    value_kind = _classify_action_value(action)
+    desc = _fish_desc(getattr(action, "help", "") or getattr(action, "dest", ""))
+    desc_part = f' -d "{desc}"' if desc else ""
+
+    if value_kind == "choices" and getattr(action, "choices", None):
+        choices = " ".join(_fish_escape(str(choice)) for choice in action.choices)
+        return f"complete -c {command} -n '{condition}' -xa \"{choices}\"{desc_part}"
+    if value_kind == "profiles":
+        return f"complete -c {command} -n '{condition}' -xa \"(__fish_hermes_profiles)\"{desc_part}"
+    return None
+
+
+def _generate_fish_for_parser(
+    parser: argparse.ArgumentParser,
+    command: str,
+    path_groups: list[list[str]] | None = None,
+) -> list[str]:
+    path_groups = path_groups or []
+    lines: list[str] = []
+    child_entries = _parser_child_groups(parser)
+    child_name_groups = [entry["names"] for entry in child_entries]
+    current_scope = _fish_scope_condition(path_groups, child_name_groups if path_groups else None)
+
+    for action in getattr(parser, "_actions", []):
+        if isinstance(action, argparse._SubParsersAction):
+            continue
+        if not getattr(action, "option_strings", None):
+            line = _format_positional_completion(command, current_scope, action)
+            if line:
+                lines.append(line)
+            continue
+        for option in action.option_strings:
+            lines.append(_format_option_completion(command, current_scope, action, option))
+
+    for entry in child_entries:
+        names = entry["names"]
+        desc = _fish_desc(str(entry["help"] or ""))
+        desc_part = f' -d "{desc}"' if desc else ""
+        for name in names:
+            lines.append(f"complete -c {command} -n '{current_scope}' -a {name}{desc_part}")
+        lines.extend(_generate_fish_for_parser(entry["parser"], command, [*path_groups, names]))
+
+    return lines
+
+
+def generate_fish_completion(command_name: str = "hermes") -> str:
+    """Generate a fish completion script from the argparse CLI definition."""
+    from hermes_cli.main import build_parser
+
+    command_name = (command_name or "hermes").strip()
+    parser = build_parser()
+    install_cmd = (
+        f"hermes completion fish --command-name {command_name} > "
+        f"~/.config/fish/completions/{command_name}.fish"
+    )
+    lines = [
+        f"# fish completions for {command_name}",
+        f"# Install with: {install_cmd}",
+        "",
+        "function __fish_hermes_profiles",
+        "    set -l profiles default",
+        "    if test -d ~/.hermes/profiles",
+        "        for p in ~/.hermes/profiles/*",
+        "            if test -d $p",
+        "                set profiles $profiles (basename $p)",
+        "            end",
+        "        end",
+        "    end",
+        "    printf '%s\\n' $profiles",
+        "end",
+        "",
+        f"complete -c {command_name} -f",
+        f'complete -c {command_name} -n "__fish_use_subcommand" -s p -l profile -xa "(__fish_hermes_profiles)" -d "Use a named profile"',
+    ]
+    lines.extend(_generate_fish_for_parser(parser, command_name))
+    return "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------------------

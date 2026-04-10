@@ -4172,9 +4172,42 @@ def cmd_profile(args):
 
 
 def cmd_completion(args):
-    """Print shell completion script."""
-    from hermes_cli.profiles import generate_bash_completion, generate_zsh_completion
+    """Print or install shell completion scripts."""
+    from hermes_cli.profiles import generate_bash_completion, generate_fish_completion, generate_zsh_completion, list_profiles
+
     shell = getattr(args, "shell", "bash")
+    command_name = (getattr(args, "command_name", None) or "hermes").strip()
+    show = bool(getattr(args, "show", False))
+    install = bool(getattr(args, "install", False))
+    install_all = bool(getattr(args, "install_all", False))
+
+    if shell == "fish":
+        if install_all:
+            target_dir = Path.home() / ".config" / "fish" / "completions"
+            target_dir.mkdir(parents=True, exist_ok=True)
+            installed = []
+            for name in ["hermes", *[p.name for p in list_profiles() if p.name != "default"]]:
+                path = target_dir / f"{name}.fish"
+                path.write_text(generate_fish_completion(name))
+                installed.append(path)
+            print("Installed fish completions:")
+            for path in installed:
+                print(f"  {path}")
+            return
+        if install:
+            target_dir = Path.home() / ".config" / "fish" / "completions"
+            target_dir.mkdir(parents=True, exist_ok=True)
+            path = target_dir / f"{command_name}.fish"
+            path.write_text(generate_fish_completion(command_name))
+            print(path)
+            return
+        print(generate_fish_completion(command_name))
+        return
+
+    if install or install_all:
+        print(f"Error: --install and --install-all are currently supported only for fish completions.")
+        return
+
     if shell == "zsh":
         print(generate_zsh_completion())
     else:
@@ -4201,8 +4234,8 @@ def cmd_logs(args):
     )
 
 
-def main():
-    """Main entry point for hermes CLI."""
+def build_parser() -> argparse.ArgumentParser:
+    """Build and return the Hermes CLI argparse parser."""
     parser = argparse.ArgumentParser(
         prog="hermes",
         description="Hermes Agent - AI assistant with tool-calling capabilities",
@@ -5570,11 +5603,27 @@ For more help on a command:
     # =========================================================================
     completion_parser = subparsers.add_parser(
         "completion",
-        help="Print shell completion script (bash or zsh)",
+        help="Print shell completion script (bash, zsh, or fish)",
     )
     completion_parser.add_argument(
-        "shell", nargs="?", default="bash", choices=["bash", "zsh"],
+        "shell", nargs="?", default="bash", choices=["bash", "zsh", "fish"],
         help="Shell type (default: bash)",
+    )
+    completion_parser.add_argument(
+        "--command-name", metavar="NAME",
+        help="Command name to generate fish completions for (default: hermes)",
+    )
+    completion_parser.add_argument(
+        "--show", action="store_true",
+        help="Print the completion script to stdout (default behavior)",
+    )
+    completion_parser.add_argument(
+        "--install", action="store_true",
+        help="Install fish completions to ~/.config/fish/completions/<name>.fish",
+    )
+    completion_parser.add_argument(
+        "--install-all", action="store_true",
+        help="Install fish completions for hermes and every named profile wrapper",
     )
     completion_parser.set_defaults(func=cmd_completion)
 
@@ -5624,6 +5673,13 @@ Examples:
         help="Show lines since TIME ago (e.g. 1h, 30m, 2d)",
     )
     logs_parser.set_defaults(func=cmd_logs)
+
+    return parser
+
+
+def main():
+    """Main entry point for hermes CLI."""
+    parser = build_parser()
 
     # =========================================================================
     # Parse and execute
