@@ -170,6 +170,33 @@ SKILLS_GUIDANCE = (
     "Skills that aren't maintained become liabilities."
 )
 
+REASONING_EFFORT_GUIDANCE = (
+    "You must actively manage reasoning effort during the task; do not leave it unchanged by default.\n"
+    "Raise reasoning effort for ambiguity, root-cause debugging, conflicting evidence, risky or irreversible decisions, "
+    "and synthesis across multiple files, tools, or sources.\n"
+    "Lower reasoning effort for mechanical work such as routine inspection, small known edits, deterministic tool execution, "
+    "and repetitive verification.\n"
+    "Reassess reasoning effort at task start, after each meaningful new result, and whenever the task shifts between planning, debugging, and execution.\n"
+    "Symptoms the current level is too low: thrashing, shallow retries, overlooked constraints, or losing track of dependencies.\n"
+    "Symptoms the current level is too high: spending excessive time thinking during routine execution after the plan is already clear."
+)
+
+
+def format_reasoning_effort_status(reasoning_config: Optional[dict]) -> str:
+    """Return a concise live-status line for the current reasoning effort."""
+    if isinstance(reasoning_config, dict):
+        if reasoning_config.get("enabled") is False:
+            level = "none"
+        else:
+            level = str(reasoning_config.get("effort") or "medium").lower()
+    else:
+        level = "medium"
+
+    return (
+        f"Current reasoning effort: {level}. "
+        "Change it if the task becomes materially simpler or more complex."
+    )
+
 TOOL_USE_ENFORCEMENT_GUIDANCE = (
     "# Tool-use enforcement\n"
     "You MUST use your tools to take action — do not describe what you would do "
